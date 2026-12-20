@@ -47,6 +47,13 @@ What made the difference:
   code runner | AI coach chat (ask anything about the problem, or one-click hint / code review / solution).
   When a Gemini model is overloaded, the coach falls back to lighter models instead of failing.
 - **Compare** — two Codeforces users side by side.
+- **Duels** — 1v1 on Codeforces, with CCCoach as the lobby: enter your handle (optionally prove it's yours by
+  submitting a compilation error to a given problem within 2 minutes), then create a room (1 problem or best of 3,
+  15–60 min) and share its link or code, or use quick match (opponents within 300 rating, widening after 30 s).
+  Problems are rated within ±300 of the two players' average, unattempted by both, preferring recent contests, never
+  interactive. Codeforces judges: CCCoach polls both players' submissions and shows verdicts live over a WebSocket
+  (polling fallback); the first accepted solution after the start wins the problem. Resign, claim the win when the
+  opponent has been gone 2 minutes, Elo duel ratings (for verified players), match history and a leaderboard.
 - **Models page** — metrics and a live tag predictor.
 
 ## Statements

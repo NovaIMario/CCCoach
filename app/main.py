@@ -3,6 +3,7 @@
 `create_app` takes its dependencies as arguments so tests can pass in fakes
 instead of calling Codeforces, LeetCode or Gemini.
 """
+import asyncio
 import logging
 import threading
 import time
@@ -19,6 +20,9 @@ from pydantic import BaseModel, Field
 from . import analysis, config
 from .ai import AIUnavailable, HintService, RateLimiter
 from .codeforces import CodeforcesClient, CodeforcesError
+from .duel_records import open_records
+from .duel_routes import add_duel_routes, run_engine
+from .duels import DuelManager
 from .leetcode import LeetCodeClient, LeetCodeError
 from .ml.models import load_models
 from .problems import ProblemStore, effective_rating, split_cf_header
@@ -73,7 +77,7 @@ def short_error(e: Exception) -> str:
 def create_app(store: ProblemStore | None = None, cf: CodeforcesClient | None = None,
                lc: LeetCodeClient | None = None, hints: HintService | None = None,
                rating_model=None, tag_model=None, code_runner_enabled: bool | None = None,
-               statements=None) -> FastAPI:
+               statements=None, duel_records=None, duel_engine: bool = True) -> FastAPI:
 
     def sync_statements(s, stop: threading.Event):
         """Background thread: pull statements from the database now, then every few hours.
@@ -125,8 +129,14 @@ def create_app(store: ProblemStore | None = None, cf: CodeforcesClient | None = 
         s.statement_sync_done = threading.Event()  # set after the first sync (tests wait on it)
         stop = threading.Event()
         threading.Thread(target=sync_statements, args=(s, stop), daemon=True, name="statement-sync").start()
+        # Duels: rooms and the queue in memory; results/ratings also in Postgres when configured.
+        s.duel_records = duel_records if duel_records is not None else open_records(config.DATABASE_URL)
+        s.duels = DuelManager(s.store, s.cf, s.duel_records)
+        engine = asyncio.create_task(run_engine(s.duels)) if duel_engine else None
         yield
         stop.set()
+        if engine:
+            engine.cancel()
 
     app = FastAPI(title="CCCoach", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -311,6 +321,8 @@ def create_app(store: ProblemStore | None = None, cf: CodeforcesClient | None = 
         tm, rm = app.state.tag_model, app.state.rating_model
         return page(request, "predict.html", tag_metrics=tm.metrics if tm else None,
                     rating_metrics=rm.metrics if rm else None)
+
+    add_duel_routes(app, page)
 
     # ---------- JSON API ----------
 

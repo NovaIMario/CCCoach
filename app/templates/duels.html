@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Duels · CCCoach{% endblock %}
+{% block content %}
+<h1>Duels</h1>
+<p class="muted">1v1 on Codeforces: same problem(s), first accepted solution wins. Codeforces judges, CCCoach keeps score.</p>
+
+<div class="duel-lobby" id="lobby" data-join="{{ join_code }}">
+  <section class="card" id="me-card">
+    <h3>You</h3>
+    <form class="form row" id="me-form" hidden>
+      <input name="handle" id="me-handle" placeholder="Your Codeforces handle" autocomplete="off" required maxlength="24">
+      <button type="submit">Continue</button>
+    </form>
+    <div id="me-view" hidden>
+      <div class="duelist">
+        <img class="avatar" id="me-avatar" alt="">
+        <div>
+          <div><b id="me-name"></b> <span class="badge ok" id="me-verified" hidden title="Owns this Codeforces account">verified</span></div>
+          <div class="muted small"><span id="me-rating"></span> · duel rating <b id="me-duel"></b></div>
+        </div>
+        <button class="ghost sm" id="me-change" type="button">Change</button>
+      </div>
+      <div class="verify" id="verify-box" hidden>
+        <p class="small"><b>Prove it's you</b> (optional, makes your duels rated): submit code that <b>doesn't compile</b>
+          to <a id="verify-problem" target="_blank" rel="noopener"></a> within <b id="verify-left">2:00</b>, then press Check.</p>
+        <div class="paste-row">
+          <a class="pill" id="verify-submit" target="_blank" rel="noopener">Open the submit page</a>
+          <button class="sm" id="verify-check" type="button">Check</button>
+          <span class="small muted" id="verify-msg"></span>
+        </div>
+      </div>
+      <button class="secondary sm" id="verify-start" type="button" hidden>Verify handle</button>
+    </div>
+    <p class="error small" id="me-error"></p>
+  </section>
+
+  <section class="card">
+    <h3>Create a duel</h3>
+    <form class="form" id="create-form">
+      <div class="grid-2">
+        <label>Problems
+          <select name="n"><option value="1">1 problem</option><option value="3">Best of 3</option></select>
+        </label>
+        <label>Time limit
+          <select name="minutes">{% for m in durations %}<option value="{{ m }}" {% if m == 30 %}selected{% endif %}>{{ m }} min</option>{% endfor %}</select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" name="hide_ratings" checked> Hide problem ratings until the end</label>
+      <button type="submit">Create room</button>
+    </form>
+    <p class="muted small">Problems are rated within ±300 of your two ratings' average, unsolved and unattempted by both of you.</p>
+  </section>
+
+  <section class="card">
+    <h3>Join a duel</h3>
+    <form class="form row" id="join-form">
+      <input name="code" id="join-code" placeholder="Room code, e.g. K7P2QX" autocomplete="off" maxlength="8" value="{{ join_code }}">
+      <button type="submit">Join</button>
+    </form>
+    <h3 class="mt">Quick match</h3>
+    <p class="muted small">Paired with someone rated within 300 of you (the range widens after 30 s). 1 problem, 30 minutes.</p>
+    <div class="paste-row">
+      <button type="button" id="queue-btn">Find opponent</button>
+      <span class="small muted" id="queue-msg"></span>
+    </div>
+  </section>
+</div>
+<p class="error" id="lobby-error"></p>
+
+<div class="grid2">
+  <section class="card">
+    <h3>Your duels</h3>
+    <div id="my-history"><p class="muted small">Enter your handle to see your duels.</p></div>
+  </section>
+  <section class="card">
+    <h3>Duel leaderboard</h3>
+    {% if leaderboard %}
+    <table class="table">
+      <thead><tr><th>#</th><th>Handle</th><th>Duel rating</th><th>Rated duels</th></tr></thead>
+      <tbody>{% for r in leaderboard %}<tr><td>{{ loop.index }}</td><td>{{ r.handle }}</td><td>{{ r.rating }}</td><td>{{ r.games }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<p class="muted small">No rated duels yet. Duels are rated when both players verified their handle.</p>{% endif %}
+    <h3 class="mt">Recent duels</h3>
+    {% if recent %}
+    <ul class="history">{% for r in recent %}
+      <li><span>{% if r.winner %}<b>{{ r.winner }}</b> beat {{ r.players|reject("equalto", r.winner)|first }}{% else %}{{ r.players[0] }} drew with {{ r.players[1] }}{% endif %}
+        <span class="muted">{{ r.score|join("–") }}</span></span><span class="muted small">{{ r.ago }}</span></li>
+    {% endfor %}</ul>
+    {% else %}<p class="muted small">None yet.</p>{% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/duels.js?v={{ v }}"></script>{% endblock %}

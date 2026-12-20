@@ -135,6 +135,40 @@ to this problem and tells it to steer off-topic requests back, messages are capp
 at 3,000 each, roles must be `user`/`coach` (validated by Pydantic), and there are 10 requests/minute per IP.
 It's a guard, not a guarantee: a determined user can still sometimes talk a model off-topic, but only within those limits.
 
+## Duels (`duels.py`, `duel_routes.py`, `duel_records.py`)
+
+1v1 Codeforces duels with CCCoach as the lobby. All live state is in memory in a `DuelManager`
+(`app.state.duels`), which is fine for one Render instance; a restart drops open rooms and the queue.
+
+- **Identity.** `POST /api/duels/me` checks the handle with `user.info` and returns a random token, also set as the
+  `duel_token` cookie. The page keeps the token per tab in `sessionStorage` and sends it as `X-Duel-Token`, so two
+  tabs of one browser can be two players (handy for testing). Optional check, like CF duel bots: submit a
+  Compilation error to a given 800 problem within 2 minutes; `user.status` confirms it and the player gets a
+  *verified* badge. Duel ratings only change when **both** players are verified, so nobody can tank someone else's
+  rating by typing their handle.
+- **Rooms.** States: `waiting` → (both press Ready) `preparing` → `countdown` (5 s) → `running` → `judging`
+  (time's up, waiting up to 2 min for verdicts on submissions made in time) → `finished` (or `cancelled`).
+  Quick match pairs the longest-waiting player with the closest rating within 300, widening by 50 every 10 s after 30 s
+  (`pair_queue`); quick-match duels are 1 problem, 30 minutes.
+- **Problem choice** (`pick_problems`). Target = average rating rounded to 100; window target ± 300. Official ratings
+  only, no interactive / `*special` / April Fools problems, nothing either player has a submission on (matched by id
+  *and* name, which catches the same problem in parallel Div. 1/Div. 2 rounds). Preference order: last 4 years with a
+  statement CCCoach can show, last 4 years, any year with a statement, anything. Best of 3 aims at target−200, target,
+  target+200 and takes the nearest unused rating when one is missing.
+- **Judging.** Codeforces decides. One background worker makes one Codeforces call at a time (the client spaces them
+  2 s apart and caches; on errors the worker backs off 2 s → 60 s), polling `user.status?count=50` for whichever player
+  was polled longest ago. `problem_winner` awards a problem to the first `OK` by `creationTimeSeconds` inside
+  [start, end]. The award is *final* only once the opponent has been polled after that time and has no earlier
+  submission still in the queue, so poll order can never decide a duel. 1 problem: first final AC wins. Best of 3:
+  first to 2, else most solved at the end, tie → earlier last AC, else draw.
+- **Live updates.** `/ws/duels/{code}` pushes the room state when it changes (and every 5 s). If the socket drops the
+  page polls `GET /api/duels/{code}` every 3 s and reconnects with backoff. A player with no socket and no request for
+  2 minutes can be claimed against.
+- **Records.** `DuelRecords` keeps results and Elo ratings (start 1500, K = 32) in memory. With `DATABASE_URL` it also
+  creates `cccoach_duels` and `cccoach_duel_ratings`, loads them at startup and writes each result in a background thread.
+- **Tests** (`tests/test_duels.py`) drive the pure functions and the state machine with a fake clock and a fake
+  Codeforces client, plus the HTTP API and WebSocket through FastAPI's TestClient.
+
 ## Frontend (`app/static`)
 
 - `trie.js` — the AlgoReady Trie, improved: inserts every word of a name (so "tree" finds "Game on Growing Tree"),
@@ -147,10 +181,11 @@ It's a guard, not a guarantee: a determined user can still sometimes talk a mode
   everything *first*, so model output can't inject markup; `$…$` maths is typeset with MathJax, as is the statement's `$$$…$$$`.
   On narrow screens the panels stack vertically.
 - `charts.js` — rating history and solved-rating histogram (Chart.js).
+- `duels.js` — the duel lobby and room: identity/verification, create/join/quick match, WebSocket with polling fallback, local countdown/timer.
 
 ## Tests (`tests/`)
 
-69 tests, no network: `conftest.py` builds a 200-problem fake problemset and fake Codeforces/LeetCode/Gemini clients,
+95 tests, no network: `conftest.py` builds a 200-problem fake problemset and fake Codeforces/LeetCode/Gemini clients,
 then `create_app(...)` is given those fakes. Covered: stats, weak tags, recommendations, features, runner limits and
 secrets, every page renders, HTML escaping, API errors (unknown handle → 404, bad language → 400).
 CI (`.github/workflows/ci.yml`) runs the tests, then builds the Docker image and checks `/health`.
@@ -168,6 +203,9 @@ CI (`.github/workflows/ci.yml`) runs the tests, then builds the Docker image and
 | `app/ml/features.py`, `app/ml/models.py` | Features, model loading/prediction |
 | `app/runner.py` | Code execution |
 | `app/ai.py` | Gemini hints, rate limiter |
+| `app/duels.py` | Duel logic: problem choice, matchmaking, verdicts, scoring, Elo, room state machine |
+| `app/duel_routes.py` | Duel pages, JSON API, WebSocket, background engine |
+| `app/duel_records.py` | Duel results and ratings (memory, optional Postgres) |
 | `scripts/` | Data download, statement import, training |
 | `models/` | Trained models (committed, so deploys work without training) |
 | `data/` | Downloaded data (git-ignored) |

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Duel {{ code }} · CCCoach{% endblock %}
+{% block content %}
+<div id="room" data-code="{{ code }}">
+  <div class="room-head">
+    <h1>Duel <span class="code">{{ code }}</span></h1>
+    <div class="room-meta" id="room-meta"></div>
+  </div>
+
+  <section class="card share" id="share" hidden>
+    <span class="small">Send this link to your opponent:</span>
+    <input id="share-link" readonly>
+    <button class="sm" id="share-copy" type="button">Copy</button>
+  </section>
+
+  <section class="versus" id="versus">
+    <div class="duelist-card" id="seat-0"></div>
+    <div class="vs">vs</div>
+    <div class="duelist-card" id="seat-1"></div>
+  </section>
+
+  <section class="card stage" id="stage">
+    <p class="muted">Connecting…</p>
+  </section>
+
+  <section id="problems" class="duel-problems"></section>
+
+  <section class="card">
+    <h3>Live</h3>
+    <ul class="events" id="events"></ul>
+    <p class="muted small" id="conn"></p>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/duels.js?v={{ v }}"></script>{% endblock %}
