@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.codeforces import CodeforcesError
+from app.duel_records import DuelRecords
 from app.main import create_app
 from app.problems import ProblemStore
 
@@ -118,7 +119,8 @@ def client(problems, lc_problems):
     statements["1/A"] = "Read $$$n$$$ and print it."
     store = ProblemStore(problems, statements, lc_problems)
     app = create_app(store=store, cf=FakeCF(solved), lc=FakeLC(), hints=FakeHints(), rating_model=FakeRatingModel(),
-                     code_runner_enabled=True, statements=FakeStatements({"2/A": "Statement from the database."}))
+                     code_runner_enabled=True, statements=FakeStatements({"2/A": "Statement from the database."}),
+                     duel_records=DuelRecords())
     with TestClient(app) as c:
         c.app.state.statement_sync_done.wait(5)
         yield c

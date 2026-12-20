@@ -26,10 +26,10 @@ class CodeforcesClient:
         self._lock = threading.Lock()
         self._last_call = 0.0
 
-    def _get(self, method: str, **params):
+    def _get(self, method: str, _ttl: float | None = None, **params):
         key = (method, tuple(sorted(params.items())))
         hit = self._cache.get(key)
-        if hit and time.time() - hit[0] < self.ttl:
+        if hit and time.time() - hit[0] < (self.ttl if _ttl is None else _ttl):
             return hit[1]
 
         with self._lock:  # one request at a time, spaced out
@@ -59,6 +59,10 @@ class CodeforcesClient:
 
     def submissions(self, handle: str) -> list[dict]:
         return self._get("user.status", handle=handle)
+
+    def recent_submissions(self, handle: str, count: int = 50) -> list[dict]:
+        """The newest `count` submissions, nearly uncached: duels poll this to see verdicts live."""
+        return self._get("user.status", _ttl=1.5, handle=handle, **{"from": 1, "count": count})
 
     def problemset(self) -> dict:
         return self._get("problemset.problems", lang="en")
