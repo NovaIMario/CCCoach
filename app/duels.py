@@ -34,6 +34,7 @@ AWAY_CLAIM = 120               # an opponent gone this long lets you claim the w
 PRESENCE_GRACE = 10            # a polling client counts as connected for this long after a request
 VERIFY_SECONDS = 120           # time allowed for the compilation-error identity check
 JUDGING_GRACE = 120            # after time's up, wait at most this long for pending verdicts
+OUTAGE_GRACE = 600             # ...or this long when Codeforces hasn't answered since then: a win must not be lost
 FINAL_MARGIN = 5               # seconds of clock slack between us and Codeforces
 QUEUE_TIMEOUT = 20             # a quick-match entry without a heartbeat for this long is dropped
 ELO_START, ELO_K = 1500, 32
@@ -494,13 +495,15 @@ class DuelManager:
             p.last_seen = now
 
     def connect(self, d: Duel, token: str | None, now: float, delta: int):
-        """A websocket opened (+1) or closed (-1)."""
-        if not token or token not in d.seats:
+        """A websocket opened (+1) or closed (-1). Counted for people without a seat too: they may take
+        one (or give it up) while the page stays open."""
+        if not token:
             return
         with self.lock:
             d.connections[token] = max(0, d.connections.get(token, 0) + delta)
             self.touch(d, token, now)
-            self._bump(d, now)
+            if token in d.seats:
+                self._bump(d, now)
 
     # ----- quick match -----
 
@@ -650,6 +653,7 @@ class DuelManager:
             keys = set(d.keys())
             mine = d.subs.setdefault(handle, {})
             changed = False
+            player = next((self.players.get(p.token) for p in d.seat_players if p.handle == handle), None)
             for s in subs:
                 if sub_key(s) not in keys or s.get("creationTimeSeconds", 0) < d.start_at:
                     continue
@@ -657,6 +661,8 @@ class DuelManager:
                 if old is None or old.get("verdict") != s.get("verdict") or old.get("passedTestCount") != s.get("passedTestCount"):
                     mine[s["id"]] = s
                     self._sub_event(d, handle, s)
+                    if player and old is None:   # submitting on Codeforces is being here, even with this page closed
+                        player.last_seen = max(player.last_seen, min(now, s.get("creationTimeSeconds", 0)))
                     changed = True
             d.polled_at[handle] = now
             self._evaluate(d, now)
@@ -683,10 +689,11 @@ class DuelManager:
             self._finish(d, win, "solved", now)
             return
         if d.status == "judging":
-            settled = (all(d.polled_at.get(h, 0) >= end + FINAL_MARGIN for h in handles)
+            polled = all(d.polled_at.get(h, 0) >= end + FINAL_MARGIN for h in handles)
+            settled = (polled
                        and not has_pending(subs, set(d.keys()), d.start_at, end)
                        and all(f for (_, _, f) in awards.values()))
-            if settled or now >= end + JUDGING_GRACE:
+            if settled or now >= end + (JUDGING_GRACE if polled else OUTAGE_GRACE):
                 counted = {k: (w, t) for k, (w, t, f) in awards.items()}
                 self._finish(d, time_up_winner(counted, handles), "time", now)
 
@@ -713,7 +720,8 @@ class DuelManager:
         d.result = result
         d.status = "finished"
         text = "Draw" if winner is None else f"{winner} wins"
-        self._event(d, now, f"{text} ({'–'.join(str(x) for x in result['score'])})", "ok")
+        score = result["score"] if winner in (None, handles[0]) else result["score"][::-1]   # the winner's first
+        self._event(d, now, f"{text} ({'–'.join(str(x) for x in score)})", "ok")
         self._bump(d, now)
 
     # ----- events and snapshots -----

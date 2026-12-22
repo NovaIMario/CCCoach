@@ -299,8 +299,87 @@ def test_time_up_with_nothing_solved_is_a_draw(world):
     d, a, b = seated(m, cf)
     start(m, d, a, b)
     m.tick(d.end_at)
-    m.tick(d.end_at + D.JUDGING_GRACE)
-    assert d.status == "finished" and d.result["winner"] is None
+    for h in d.handles():
+        m.apply_subs(d, h, [], d.end_at + 10)
+    assert d.status == "finished" and d.result["winner"] is None and d.result["reason"] == "time"
+
+
+def test_codeforces_down_when_time_runs_out(world):
+    """An accepted solution we couldn't fetch yet must not turn into a draw."""
+    m, cf = world
+    d, a, b = seated(m, cf)
+    start(m, d, a, b)
+    [k], end = d.keys(), d.end_at
+    m.tick(end)
+    m.tick(end + D.JUDGING_GRACE + 60)
+    assert d.status == "judging"
+    m.apply_subs(d, "alice", [sub(1, k, "OK", end - 30)], end + 200)
+    m.apply_subs(d, "bob", [], end + 201)
+    assert d.result["winner"] == "alice"
+    # but not for ever
+    d2 = m.create(a, 1, 30, True, NOW)
+    m.join(d2, b, NOW)
+    start(m, d2, a, b)
+    m.tick(d2.end_at)
+    m.tick(d2.end_at + D.OUTAGE_GRACE)
+    assert d2.status == "finished" and d2.result["winner"] is None
+
+
+def test_a_verdict_stuck_in_the_queue_does_not_hold_the_duel(world):
+    m, cf = world
+    d, a, b = seated(m, cf)
+    start(m, d, a, b)
+    [k], end = d.keys(), d.end_at
+    m.tick(end)
+    m.apply_subs(d, "alice", [sub(1, k, "TESTING", end - 5)], end + 10)
+    m.apply_subs(d, "bob", [], end + 10)
+    m.tick(end + D.JUDGING_GRACE - 1)
+    assert d.status == "judging"
+    m.tick(end + D.JUDGING_GRACE)
+    assert d.status == "finished"
+
+
+def test_page_open_before_taking_the_seat_counts_as_here(world):
+    """The invite link opens the room (and its websocket) first; Join comes after."""
+    m, cf = world
+    a, b = m.set_player(cf.user_info("alice")), m.set_player(cf.user_info("bob"))
+    d = m.create(a, 1, 30, True, NOW)
+    m.connect(d, b.token, NOW, +1)
+    m.join(d, b, NOW + 5)
+    assert m.away_since(d, b.token, NOW + 300) is None
+    m.leave(d, b, NOW + 310)          # gives the seat up, closes the page, comes back with another one
+    m.connect(d, b.token, NOW + 320, -1)
+    m.join(d, b, NOW + 330)
+    assert d.connections[b.token] == 0
+    b.last_seen = NOW + 330
+    assert m.away_since(d, b.token, NOW + 400) == NOW + 330
+    m.connect(d, None, NOW, +1)       # somebody without a handle just watches
+    assert None not in d.connections
+
+
+def test_submitting_counts_as_being_here(world):
+    """On a phone the page sleeps while its player is on Codeforces."""
+    m, cf = world
+    d, a, b = seated(m, cf)
+    start(m, d, a, b)
+    [k], t = d.keys(), d.start_at
+    a.last_seen = b.last_seen = t
+    assert m.can_claim(d, a.token, t + D.AWAY_CLAIM)
+    tries = [sub(1, k, "WRONG_ANSWER", t + 100)]
+    m.apply_subs(d, "bob", tries, t + 110)
+    assert not m.can_claim(d, a.token, t + D.AWAY_CLAIM)
+    m.apply_subs(d, "bob", tries, t + 200)   # the same one seen again is no new sign of life
+    assert m.can_claim(d, a.token, t + 100 + D.AWAY_CLAIM)
+
+
+def test_final_event_gives_the_winners_score_first(world):
+    m, cf = world
+    d, a, b = seated(m, cf)
+    start(m, d, a, b)
+    [k], t = d.keys(), d.start_at
+    m.apply_subs(d, "bob", [sub(1, k, "OK", t + 50)], t + 60)
+    m.apply_subs(d, "alice", [], t + 61)
+    assert d.result["score"] == [0, 1] and d.events[-1]["text"] == "bob wins (1–0)"
 
 
 def test_claim_after_opponent_leaves(world):
@@ -448,6 +527,9 @@ def test_api_two_players_in_one_browser(api):
     assert hist[0]["winner"] == "alice"
     page = c.get("/duels").text
     assert "Recent duels" in page and "alice" in page
+    m.records.add({**d.result, "winner": "bob", "score": [0, 1]})
+    row = " ".join(c.get("/duels").text.split("Recent duels")[1].split("</li>")[0].split())
+    assert "<b>bob</b> beat alice" in row and "1–0" in row
 
 
 def test_api_quick_match_and_pages(api):

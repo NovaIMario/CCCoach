@@ -22,7 +22,9 @@
     try { data = await r.json(); } catch { /* empty body */ }
     if (!r.ok) {
       const d = data && data.detail;
-      throw new Error(typeof d === "string" ? d : `Request failed (HTTP ${r.status})`);
+      const err = new Error(typeof d === "string" ? d : `Request failed (HTTP ${r.status})`);
+      err.status = r.status;
+      throw err;
     }
     return data;
   }
@@ -230,11 +232,20 @@
 
   // ---------- duel room ----------
 
-  const REASONS = { solved: "solved first", time: "time ran out", resign: "opponent resigned", abandon: "opponent left" };
+  // why it ended, for whoever is looking: the winner, the loser (mine = false) or somebody watching (mine = null)
+  function reason(s, mine) {
+    const r = s.result;
+    const loser = r.players.find((h) => h !== r.winner);
+    if (r.reason === "resign") return mine === null ? `${loser} resigned` : mine ? "your opponent resigned" : "you resigned";
+    if (r.reason === "abandon") return mine === null ? `${loser} left` : mine ? "your opponent left" : "you were away too long";
+    if (r.reason === "solved") return s.n === 1 ? "solved first" : "first to 2 problems";
+    return "time ran out";
+  }
 
   function room(root) {
     const code = root.dataset.code;
     let state = null, offset = 0, ws = null, wsDelay = 1000, pollTimer = null, pingTimer = null, me = null, busy = false;
+    let confirming = false, gone = false, stageHtml = null, flashTimer = null;
     const now = () => Date.now() / 1000 + offset;
 
     $("share-link").value = `${location.origin}/duels/${code}`;
@@ -244,7 +255,7 @@
     });
 
     function apply(s) {
-      if (!s) return;
+      if (!s || gone) return;
       offset = s.server_now - Date.now() / 1000;
       state = s;
       render();
@@ -259,13 +270,26 @@
     }
 
     function flash(msg) {
-      const p = el("p", { class: "error small", text: msg });
-      $("stage").append(p);
-      setTimeout(() => p.remove(), 5000);
+      $("action-error").textContent = msg;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { $("action-error").textContent = ""; }, 6000);
+    }
+
+    // the server no longer knows this room: rooms live in its memory, so a restart ends them
+    function roomGone() {
+      if (gone) return;
+      gone = true;
+      state = null;
+      stopPolling();
+      $("share").hidden = true;
+      $("conn").textContent = "";
+      $("stage").replaceChildren(el("p", { text: "This duel no longer exists. It expired, or the server restarted; nothing was recorded for a duel cut short." }),
+                                 el("p", {}, el("a", { href: "/duels", text: "Back to the lobby" })));
     }
 
     // --- connection: WebSocket, with polling while it's down ---
     function connect() {
+      if (gone) return;
       const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/duels/${code}`;
       try { ws = new WebSocket(url); } catch { return startPolling(); }
       ws.onopen = () => {
@@ -281,15 +305,20 @@
       };
       ws.onclose = (ev) => {
         clearInterval(pingTimer);
-        if (ev.code === 4404) { $("conn").textContent = "This duel no longer exists."; return; }
+        if (ev.code === 4404 || gone) { roomGone(); return; }
         $("conn").textContent = "Live connection lost: updating every few seconds and reconnecting…";
         startPolling();
         setTimeout(connect, wsDelay);
         wsDelay = Math.min(30000, wsDelay * 2);
       };
     }
+    // The browser may keep a page alive for its Back button, socket and all, and its player would look present for
+    // minutes. Coming back is covered: the timers wake up and onclose reconnects.
+    window.addEventListener("pagehide", () => { if (ws) ws.close(); });
+
     async function pollOnce() {
-      try { apply(await api("GET", `/api/duels/${code}`)); } catch (e) { $("conn").textContent = e.message; }
+      try { apply(await api("GET", `/api/duels/${code}`)); }
+      catch (e) { if (e.status === 404) roomGone(); else if (!gone) $("conn").textContent = "Can't reach CCCoach. Trying again…"; }
     }
     function startPolling() { if (!pollTimer) { pollTimer = setInterval(pollOnce, 3000); pollOnce(); } }
     function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
@@ -308,7 +337,7 @@
         else if (!status) status = "Here";
       }
       const showScore = ["running", "judging", "finished"].includes(state.status);
-      box.replaceChildren(
+      box.replaceChildren(...[
         img ? el("img", { class: "avatar", src: img, alt: "" }) : el("div", { class: "avatar blank" }),
         el("div", { class: "who" },
           el("div", {}, el("a", { class: ratingClass(p.rating), href: `https://codeforces.com/profile/${encodeURIComponent(p.handle)}`,
@@ -317,7 +346,7 @@
              p.verified ? el("span", { class: "badge ok", title: "Owns this Codeforces account", text: "verified" }) : null),
           el("div", { class: "muted small", text: `${p.rating ? "CF " + p.rating : "unrated"} · duel ${p.duel_rating}` }),
           el("div", { class: "small seat-status" + (status.startsWith("Away") ? " loss-text" : status === "Ready" ? " win-text" : ""), text: status })),
-        showScore ? el("div", { class: "score", text: String(p.solved) }) : null);
+        showScore ? el("div", { class: "score", text: String(p.solved) }) : null].filter(Boolean));
     }
 
     function meta() {
@@ -334,6 +363,12 @@
     function stage() {
       const s = state, mine = s.me !== null, box = $("stage");
       const kids = [];
+      if (!["countdown", "running", "judging"].includes(s.status)) confirming = false;
+      const ask = (yes) => () => { confirming = yes; stage(); };
+      const resign = () => confirming
+        ? [el("span", { class: "small", text: "Resign? Your opponent wins." }), btn("Yes, resign", "resign", "sm"),
+           el("button", { class: "ghost sm", type: "button", text: "Keep playing", onclick: ask(false) })]
+        : [el("button", { class: "ghost sm", type: "button", text: "Resign", onclick: ask(true) })];
       const btn = (text, action, cls) => el("button", { class: cls || "", type: "button", text, onclick: () => act(action) });
       if (s.error) kids.push(el("p", { class: "error", text: s.error }));
       if (s.status === "waiting") {
@@ -351,16 +386,16 @@
       } else if (s.status === "preparing") {
         kids.push(el("p", { class: "big-note", text: "Picking problems neither of you has tried…" }));
       } else if (s.status === "countdown") {
-        kids.push(el("div", { class: "countdown", id: "clock", text: String(Math.max(1, Math.ceil(s.start_at - now()))) }),
+        kids.push(el("div", { class: "countdown", id: "clock" }),
                   el("p", { class: "muted", text: "Get ready: open Codeforces and log in." }));
-        if (mine) kids.push(btn("Resign", "resign", "ghost sm"));
+        if (mine) kids.push(el("div", { class: "paste-row" }, resign()));
       } else if (s.status === "running" || s.status === "judging") {
-        kids.push(el("div", { class: "timer", id: "clock", text: s.status === "judging" ? "Time's up" : mmss(s.end_at - now()) }));
+        kids.push(el("div", { class: "timer", id: "clock", text: s.status === "judging" ? "Time's up" : null }));
         kids.push(el("p", { class: "muted small", text: s.status === "judging"
           ? "Waiting for the last verdicts on submissions made in time…"
           : `Submit on Codeforces. ${s.n === 1 ? "First accepted solution wins." : "First to 2 problems wins; otherwise most solved when time runs out."}` }));
         if (mine) {
-          const row = el("div", { class: "paste-row" }, btn("Resign", "resign", "ghost sm"));
+          const row = el("div", { class: "paste-row" }, resign());
           const opp = s.players[1 - s.me];
           if (opp && !opp.connected && opp.away_since) {
             const away = now() - opp.away_since;
@@ -371,10 +406,12 @@
         }
       } else if (s.status === "finished" && s.result) {
         const r = s.result;
-        const title = r.winner === null ? "Draw" : (mine && s.players[s.me].handle === r.winner ? "You won!" : `${r.winner} wins`);
-        kids.push(el("div", { class: "result-banner" + (r.winner && mine && s.players[s.me].handle === r.winner ? " won" : "") },
+        const won = mine ? s.players[s.me].handle === r.winner : null;
+        const title = r.winner === null ? "Draw" : won ? "You won!" : `${r.winner} wins`;
+        const score = r.winner === null || r.winner === r.players[0] ? r.score : [...r.score].reverse();   // the winner's first
+        kids.push(el("div", { class: "result-banner" + (r.winner && won ? " won" : "") },
           el("div", { class: "big", text: title }),
-          el("div", { class: "muted", text: `${r.score.join("–")} · ${r.winner === null ? (r.reason === "time" ? "time ran out" : "") : REASONS[r.reason] || r.reason}` })));
+          el("div", { class: "muted", text: `${score.join("–")} · ${reason(s, won)}` })));
         if (r.rated && r.ratings_after) {
           kids.push(el("p", { class: "small" }, r.players.map((h, i) => {
             const d = r.ratings_after[i] - r.ratings_before[i];
@@ -386,12 +423,15 @@
       } else if (s.status === "cancelled") {
         kids.push(el("p", { text: "This room was closed." }), el("a", { href: "/duels", text: "Back to the lobby" }));
       }
-      box.replaceChildren(...kids);
+      // Only when something changed: replacing a button under the mouse loses the click, and keyboard focus.
+      const next = el("div", {}, kids), html = next.innerHTML;
+      if (html !== stageHtml) { stageHtml = html; box.replaceChildren(...next.childNodes); }
+      tickClock();
     }
 
+    let problemsHtml = null;
     function problems() {
-      const box = $("problems");
-      box.replaceChildren(...state.problems.map((p) => {
+      const next = el("div", {}, state.problems.map((p) => {
         let status;
         if (p.winner) status = el("span", { class: "win-text", text: `Solved first by ${p.winner}${p.final ? "" : " (confirming…)"}` });
         else status = el("span", { class: "muted", text: state.status === "finished" ? "Unsolved" : "Open" });
@@ -406,6 +446,8 @@
             el("a", { href: p.solve_url, target: "_blank", rel: "noopener", text: "Code it in CCCoach" })),
           status);
       }));
+      const html = next.innerHTML;
+      if (html !== problemsHtml) { problemsHtml = html; $("problems").replaceChildren(...next.childNodes); }
     }
 
     function events() {
@@ -427,7 +469,7 @@
     }
 
     // Clocks tick locally from the server's timestamps; redraw the stage when it's time-dependent.
-    setInterval(() => {
+    function tickClock() {
       if (!state) return;
       const c = $("clock");
       if (state.status === "countdown" && c) c.textContent = String(Math.max(1, Math.ceil(state.start_at - now())));
@@ -435,7 +477,8 @@
         c.textContent = mmss(state.end_at - now());
         c.classList.toggle("low", state.end_at - now() < 60);
       }
-    }, 250);
+    }
+    setInterval(tickClock, 250);
     setInterval(() => { if (state && !["finished", "cancelled"].includes(state.status)) { seat(0); seat(1); if (state.status === "running") stage(); } }, 5000);
 
     loadMe().then((d) => { me = d.player; if (state) render(); }).catch(() => {});

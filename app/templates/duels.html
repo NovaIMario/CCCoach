@@ -84,7 +84,7 @@
     {% if recent %}
     <ul class="history">{% for r in recent %}
       <li><span>{% if r.winner %}<b>{{ r.winner }}</b> beat {{ r.players|reject("equalto", r.winner)|first }}{% else %}{{ r.players[0] }} drew with {{ r.players[1] }}{% endif %}
-        <span class="muted">{{ r.score|join("–") }}</span></span><span class="muted small">{{ r.ago }}</span></li>
+        <span class="muted">{{ (r.score if r.winner in (none, r.players[0]) else r.score|reverse)|join("–") }}</span></span><span class="muted small">{{ r.ago }}</span></li>
     {% endfor %}</ul>
     {% else %}<p class="muted small">None yet.</p>{% endif %}
   </section>
